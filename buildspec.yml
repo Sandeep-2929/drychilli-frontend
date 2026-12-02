@@ -1,24 +1,31 @@
 
 version: 0.2
 
+env:
+  variables:
+    AWS_DEFAULT_REGION: us-east-1
+    ECR_REPOSITORY: drychilli-frontend
+
 phases:
-  install:
-    runtime-versions:
-      nodejs: 20
+
+  pre_build:
     commands:
-      - echo "Installing Node.js dependencies"
-      - npm ci
+      - echo "Logging in to Amazon ECR"
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query account --output text)
+      - REPOSITORY_URI=$ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$ECR_REPOSITORY
+      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+      - IMAGE_TAG=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c 1-7)
 
   build:
     commands:
-      - echo "Building Dry Chilli Frontend"
-      - npm run build
+      - echo "Building Docker image"
+      - docker build -t $ECR_REPOSITORY:$IMAGE_TAG .
+      - docker tag $ECR_REPOSITORY:$IMAGE_TAG $REPOSITORY_URI:$IMAGE_TAG
+      - docker tag $ECR_REPOSITORY:$IMAGE_TAG $REPOSITORY_URI:latest
 
   post_build:
     commands:
-      - echo "Next.js build completed successfully"
-
-artifacts:
-  base-directory: .next
-  files:
-    - '**/*'
+      - echo "Pushing Docker image to ECR"
+      - docker push $REPOSITORY_URI:$IMAGE_TAG
+      - docker push $REPOSITORY_URI:latest
+      - echo "Docker image successfully pushed to ECR"
