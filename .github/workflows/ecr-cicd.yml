@@ -1,0 +1,74 @@
+
+name: DryChilli Frontend CI-CD
+
+on:
+  push:
+    branches:
+      - development
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: drychilli-frontend
+
+jobs:
+  build-and-push:
+    name: Docker Build and Push to ECR
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Checkout GitHub repository
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      # 2. Authenticate with AWS
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::977133950924:role/GitHubActions-ECR-Role
+          aws-region: ${{ env.AWS_REGION }}
+
+      # 3. Login to AWS ECR
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # 4. Build Docker image using Dockerfile
+      - name: Build Docker Image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker build \
+            -f Dockerfile \
+            -t $REGISTRY/$ECR_REPOSITORY:development \
+            .
+
+      # 5. Tag Docker image
+      - name: Tag Docker Image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker tag \
+            $REGISTRY/$ECR_REPOSITORY:development \
+            $REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
+
+      # 6. Push Docker image to ECR
+      - name: Push Docker Image to ECR
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker push $REGISTRY/$ECR_REPOSITORY:development
+
+          docker push $REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
+
+      # 7. Display image details
+      - name: Verify Docker Image
+        run: |
+          echo "Docker image pushed successfully!"
+          echo "Repository: $ECR_REPOSITORY"
+          echo "Tag: development"
