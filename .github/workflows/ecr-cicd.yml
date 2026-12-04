@@ -58,6 +58,20 @@ jobs:
           docker push $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
       # 6. Deploy Docker image to EC2
+    
+      - name: Debug EC2 Variables
+        env:
+          EC2_HOST: ${{ vars.EC2_HOST }}
+          EC2_USER: ${{ vars.EC2_USER }}
+        run: |
+          echo "Checking EC2 configuration..."
+          printf 'EC2_HOST=[%q]\n' "$EC2_HOST"
+          printf 'EC2_USER=[%q]\n' "$EC2_USER"
+
+          echo "Checking SSH target..."
+          ssh -G "${EC2_USER}@${EC2_HOST}" > /dev/null
+          echo "SSH target format is valid"
+     
       
       - name: Deploy to EC2
         env:
