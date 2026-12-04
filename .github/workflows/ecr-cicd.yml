@@ -58,6 +58,7 @@ jobs:
           docker push $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
       # 6. Deploy Docker image to EC2
+      
       - name: Deploy to EC2
         env:
           EC2_HOST: ${{ vars.EC2_HOST }}
@@ -70,41 +71,50 @@ jobs:
           CONTAINER_NAME: ${{ vars.CONTAINER_NAME }}
           HOST_PORT: ${{ vars.HOST_PORT }}
           CONTAINER_PORT: ${{ vars.CONTAINER_PORT }}
+
         run: |
+          set -e
+
+          # Validate and prepare SSH settings
+          EC2_HOST="$(echo "$EC2_HOST" | xargs)"
+          EC2_USER="$(echo "$EC2_USER" | xargs)"
+
+          echo "Deploying to $EC2_USER@$EC2_HOST"
+
           mkdir -p ~/.ssh
           printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2_key
           chmod 600 ~/.ssh/ec2_key
 
+          # Connect to EC2 and deploy
           ssh -i ~/.ssh/ec2_key \
             -o StrictHostKeyChecking=accept-new \
             "$EC2_USER@$EC2_HOST" \
-            "AWS_REGION='$AWS_REGION' \
-            AWS_ACCOUNT_ID='$AWS_ACCOUNT_ID' \
-            ECR_REPOSITORY='$ECR_REPOSITORY' \
-            IMAGE_TAG='$IMAGE_TAG' \
-            CONTAINER_NAME='$CONTAINER_NAME' \
-            HOST_PORT='$HOST_PORT' \
-            CONTAINER_PORT='$CONTAINER_PORT' \
-            bash -s" <<'REMOTE'
+            "bash -s -- '$AWS_REGION' '$AWS_ACCOUNT_ID' '$ECR_REPOSITORY' '$IMAGE_TAG' '$CONTAINER_NAME' '$HOST_PORT' '$CONTAINER_PORT'" <<'REMOTE'
 
           set -e
+
+          AWS_REGION="$1"
+          AWS_ACCOUNT_ID="$2"
+          ECR_REPOSITORY="$3"
+          IMAGE_TAG="$4"
+          CONTAINER_NAME="$5"
+          HOST_PORT="$6"
+          CONTAINER_PORT="$7"
 
           REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
           IMAGE_URI="${REGISTRY}/${ECR_REPOSITORY}"
 
           # Login to ECR using EC2 IAM role
           aws ecr get-login-password --region "$AWS_REGION" \
-            | sudo docker login \
-              --username AWS \
-              --password-stdin "$REGISTRY"
+            | sudo docker login --username AWS --password-stdin "$REGISTRY"
 
-          # Pull latest build
+          # Pull the new image
           sudo docker pull "$IMAGE_URI:$IMAGE_TAG"
 
-          # Remove old container if present
+          # Remove old container
           sudo docker rm -f "$CONTAINER_NAME" || true
 
-          # Run new container
+          # Start new container
           sudo docker run -d \
             --name "$CONTAINER_NAME" \
             --restart unless-stopped \
@@ -116,6 +126,5 @@ jobs:
 
           REMOTE
 
-      # 7. Deployment confirmation
       - name: Deployment Completed
         run: echo "DryChilli frontend deployed successfully!"
