@@ -12,63 +12,110 @@ permissions:
   contents: read
   id-token: write
 
-env:
-  AWS_REGION: us-east-1
-  ECR_REPOSITORY: drychilli-frontend
-
 jobs:
-  build-and-push:
-    name: Docker Build and Push to ECR
+  build-and-deploy:
+
+    name: Build, Push and Deploy
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout GitHub repository
+
+      # 1. Checkout source code
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      # 2. Authenticate with AWS
+      # 2. Configure AWS using OIDC
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::977133950924:role/GitHubActions-ECR-Role
-          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
 
-      # 3. Login to AWS ECR
+      # 3. Login to Amazon ECR
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # 4. Build Docker image using Dockerfile
+      # 4. Build Docker image
       - name: Build Docker Image
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
         run: |
           docker build \
             -f Dockerfile \
-            -t $REGISTRY/$ECR_REPOSITORY:development \
+            -t $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG \
             .
 
-      # 5. Tag Docker image
-      - name: Tag Docker Image
+      # 5. Push Docker image to ECR
+      - name: Push Docker Image
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker tag \
-            $REGISTRY/$ECR_REPOSITORY:development \
-            $REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
+          docker push $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
-      # 6. Push Docker image to ECR
-      - name: Push Docker Image to ECR
+      # 6. Deploy Docker image to EC2
+      - name: Deploy to EC2
         env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          EC2_HOST: ${{ vars.EC2_HOST }}
+          EC2_USER: ${{ vars.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
+          CONTAINER_NAME: ${{ vars.CONTAINER_NAME }}
+          HOST_PORT: ${{ vars.HOST_PORT }}
+          CONTAINER_PORT: ${{ vars.CONTAINER_PORT }}
         run: |
-          docker push $REGISTRY/$ECR_REPOSITORY:development
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2_key
+          chmod 600 ~/.ssh/ec2_key
 
-          docker push $REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
+          ssh -i ~/.ssh/ec2_key \
+            -o StrictHostKeyChecking=accept-new \
+            "$EC2_USER@$EC2_HOST" \
+            "AWS_REGION='$AWS_REGION' \
+            AWS_ACCOUNT_ID='$AWS_ACCOUNT_ID' \
+            ECR_REPOSITORY='$ECR_REPOSITORY' \
+            IMAGE_TAG='$IMAGE_TAG' \
+            CONTAINER_NAME='$CONTAINER_NAME' \
+            HOST_PORT='$HOST_PORT' \
+            CONTAINER_PORT='$CONTAINER_PORT' \
+            bash -s" <<'REMOTE'
 
-      # 7. Display image details
-      - name: Verify Docker Image
-        run: |
-          echo "Docker image pushed successfully!"
-          echo "Repository: $ECR_REPOSITORY"
-          echo "Tag: development"
+          set -e
+
+          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          IMAGE_URI="${REGISTRY}/${ECR_REPOSITORY}"
+
+          # Login to ECR using EC2 IAM role
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | sudo docker login \
+              --username AWS \
+              --password-stdin "$REGISTRY"
+
+          # Pull latest build
+          sudo docker pull "$IMAGE_URI:$IMAGE_TAG"
+
+          # Remove old container if present
+          sudo docker rm -f "$CONTAINER_NAME" || true
+
+          # Run new container
+          sudo docker run -d \
+            --name "$CONTAINER_NAME" \
+            --restart unless-stopped \
+            -p "$HOST_PORT:$CONTAINER_PORT" \
+            "$IMAGE_URI:$IMAGE_TAG"
+
+          # Verify deployment
+          sudo docker ps
+
+          REMOTE
+
+      # 7. Deployment confirmation
+      - name: Deployment Completed
+        run: echo "DryChilli frontend deployed successfully!"
