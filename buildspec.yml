@@ -1,0 +1,40 @@
+version: 0.2
+
+# Required environment variables, set in the CodeBuild project:
+#   AWS_ACCOUNT_ID, ECR_REPOSITORY, CONTAINER_NAME
+#   (AWS_DEFAULT_REGION is set by CodeBuild automatically)
+
+phases:
+  pre_build:
+    commands:
+      - |
+        for v in AWS_DEFAULT_REGION AWS_ACCOUNT_ID ECR_REPOSITORY CONTAINER_NAME; do
+          eval "val=\${$v}"
+          if [ -z "$val" ]; then echo "Missing environment variable: $v"; exit 1; fi
+        done
+      - echo "Logging in to Amazon ECR..."
+      - REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com"
+      - REPOSITORY_URI="$REGISTRY/$ECR_REPOSITORY"
+      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+      - COMMIT_HASH=$(echo "$CODEBUILD_RESOLVED_SOURCE_VERSION" | cut -c 1-7)
+      - IMAGE_TAG=${COMMIT_HASH:-latest}
+      - echo "Image will be tagged $REPOSITORY_URI:$IMAGE_TAG"
+
+  build:
+    commands:
+      - echo "Building Docker image on $(date)"
+      - docker build -t "$REPOSITORY_URI:latest" .
+      - docker tag "$REPOSITORY_URI:latest" "$REPOSITORY_URI:$IMAGE_TAG"
+
+  post_build:
+    commands:
+      - echo "Pushing Docker image on $(date)"
+      - docker push "$REPOSITORY_URI:$IMAGE_TAG"
+      - docker push "$REPOSITORY_URI:latest"
+      # For a CodePipeline ECS deploy stage; harmless if unused
+      - printf '[{"name":"%s","imageUri":"%s"}]' "$CONTAINER_NAME" "$REPOSITORY_URI:$IMAGE_TAG" > imagedefinitions.json
+      - cat imagedefinitions.json
+
+artifacts:
+  files:
+    - imagedefinitions.json
